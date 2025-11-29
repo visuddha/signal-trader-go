@@ -1,0 +1,10 @@
+node_modules/
+cdk.out/
+dist/
+main
+*.zip
+/.env
+/.aws-sam
+/.aws-cdk
+*.tgz
+*.log
