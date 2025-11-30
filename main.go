@@ -137,6 +137,9 @@ func placeMarketSellAll(quantity float64, dryRun bool) (map[string]interface{}, 
 // getAccountBalances calls Binance's GET /api/v3/account and returns a map of
 // asset -> free balance. It requires `apiKey` and `apiSecret` to be set.
 func getAccountBalances() (map[string]float64, error) {
+
+	log.Printf("Fetching account balances from Binance")
+
 	if apiKey == "" || apiSecret == "" {
 		return nil, fmt.Errorf("binance credentials not available")
 	}
@@ -184,12 +187,14 @@ func init() {
 		if err != nil {
 			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", keyName, err)
 		} else {
+			log.Printf("SSM parameter %s loaded successfully", keyName)
 			apiKey = k
 		}
 		s, err := loadSSMParameter(ctx, ssmClient, secretName)
 		if err != nil {
 			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", secretName, err)
 		} else {
+			log.Printf("SSM parameter %s loaded successfully", secretName)
 			apiSecret = s
 		}
 		if apiKey != "" || apiSecret != "" {
@@ -197,19 +202,6 @@ func init() {
 		}
 	}
 
-	// Fallback: if SSM didn't provide values (common in local runs), read env vars
-	if apiKey == "" {
-		apiKey = os.Getenv("BINANCE_API_KEY")
-		if apiKey != "" {
-			log.Printf("BINANCE_API_KEY loaded from env (local fallback)")
-		}
-	}
-	if apiSecret == "" {
-		apiSecret = os.Getenv("BINANCE_API_SECRET")
-		if apiSecret != "" {
-			log.Printf("BINANCE_API_SECRET loaded from env (local fallback)")
-		}
-	}
 }
 
 func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
@@ -227,6 +219,7 @@ func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.API
 	}
 
 	if apiKey == "" || apiSecret == "" {
+		log.Printf("Binance credentials not set; skipping trade execution")
 		body["note"] = "binance credentials not set"
 	} else {
 		balances, err := getAccountBalances()
@@ -235,6 +228,7 @@ func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.API
 			body["balances_error"] = err.Error()
 			balances = map[string]float64{}
 		}
+		log.Printf("Account balances: %v", balances)
 		usdt := balances["USDT"]
 		btc := balances["BTC"]
 		body["USDT"] = usdt
@@ -244,29 +238,40 @@ func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.API
 
 		switch signal {
 		case "buy":
+			log.Printf("Received buy signal")
 			if usdt <= 0 {
+				log.Printf("No USDT available to buy")
 				body["order_result"] = "skipped: no USDT available"
 			} else {
+				log.Printf("Placing market buy for BTC using %.2f USDT", usdt)
 				// use available USDT to buy BTC via quoteOrderQty
 				res, err := placeMarketBuyWithQuote(usdt, dryRun)
 				if err != nil {
+					log.Printf("Failed to place market buy order: %v", err)
 					body["order_error"] = err.Error()
 				} else {
+					log.Printf("Market buy order placed successfully: %v", res)
 					body["order_result"] = res
 				}
 			}
 		case "sell":
+			log.Printf("Received sell signal")
 			if btc <= 0 {
+				log.Printf("No BTC available to sell")
 				body["order_result"] = "skipped: no BTC available"
 			} else {
+				log.Printf("Placing market sell for all BTC: %.6f", btc)
 				res, err := placeMarketSellAll(btc, dryRun)
 				if err != nil {
+					log.Printf("Failed to place market sell order: %v", err)
 					body["order_error"] = err.Error()
 				} else {
+					log.Printf("Market sell order placed successfully: %v", res)
 					body["order_result"] = res
 				}
 			}
 		default:
+			log.Printf("No valid trade signal provided")
 			body["note"] = "no trade signal provided"
 		}
 	}
