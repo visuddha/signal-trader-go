@@ -16,24 +16,13 @@ export class TradeStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
 
-    // Lambda function (Go binary must be built before deploying)
-    // Build the Go binary: GOOS=linux GOARCH=amd64 go build -o main main.go
+    // Lambda function using the standard custom runtime (PROVIDED_AL2).
+    // Build the static linux `bootstrap` into `lambda-asset/` before deploying.
+    const assetPath = path.join(__dirname, '..', 'lambda-asset');
     const fn = new lambda.Function(this, 'TradeFunction', {
-      runtime: lambda.Runtime.GO_1_X,
-      handler: 'main',
-      // Asset points to repository root; exclude build and CDK output folders to avoid recursion
-      code: lambda.Code.fromAsset(path.join(__dirname, '..'), {
-        exclude: [
-          'cdk.out',
-          'node_modules',
-          '.git',
-          '.aws-sam',
-          'dist',
-          '*.log',
-          '*.tgz',
-          '*.zip',
-        ],
-      }),
+      runtime: lambda.Runtime.PROVIDED_AL2,
+      handler: 'bootstrap', // ignored for PROVIDED_AL2 but harmless
+      code: lambda.Code.fromAsset(assetPath),
       timeout: cdk.Duration.seconds(15),
       environment: {
         DDB_TABLE: table.tableName,

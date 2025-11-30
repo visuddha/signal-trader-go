@@ -5,7 +5,8 @@
   "scripts": {
     "build": "tsc",
     "watch": "tsc -w",
-    "cdk": "cdk"
+    "cdk": "cdk",
+    "build:lambda": "bash scripts/build_lambda.sh"
   },
   "devDependencies": {
     "aws-cdk": "^2.80.0",

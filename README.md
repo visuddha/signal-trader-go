@@ -32,9 +32,9 @@ Deploy
 
 This project supports deployment via AWS CDK (preferred). The Lambda execution role must allow network egress to Binance and permission to write to the DynamoDB table.
 
-CDK deploy
+CDK deploy (standard Go custom runtime)
 
-If you prefer AWS CDK, a CDK TypeScript project is included under the repository root. Steps:
+This repository uses the standard custom runtime approach for Go (`PROVIDED_AL2`). Before deploying with CDK you must build a static Linux `bootstrap` binary that will be packaged and uploaded as the Lambda asset.
 
 1. Install node and AWS CDK v2 (if not installed):
 
@@ -43,20 +43,30 @@ npm install -g aws-cdk
 npm install
 ```
 
-2. Build the Go binary for Lambda (must be linux binary):
+2. Build the lambda asset (script provided):
 
 ```bash
-GOOS=linux GOARCH=amd64 go build -o main main.go
+npm run build:lambda
 ```
+
+This creates `lambda-asset/bootstrap` (statically linked Linux binary). CDK will package that directory as the Lambda asset.
 
 3. Deploy with CDK:
 
 ```bash
-cdk synth
-cdk deploy --require-approval never
+npx cdk synth
+npx cdk deploy --require-approval never
 ```
 
-CDK will create a DynamoDB table, the Lambda function (using the `main` binary under the repo), and an API Gateway REST API with a POST `/webhook` resource. After deploy, CDK prints the webhook URL.
+CDK will create a DynamoDB table, the Lambda function (PROVIDED_AL2 using your `bootstrap`), and an API Gateway REST API with a POST `/webhook` resource. After deploy, CDK prints the webhook URL.
+
+Testing the webhook (simulate TradingView):
+
+```bash
+curl -X POST <WEBHOOK_URL> -H 'Content-Type: application/json' -d '{"signal":"buy","amountUSDT":50}'
+```
+
+Replace `<WEBHOOK_URL>` with the `WebhookUrl` output from the CDK deploy. The Lambda expects a JSON body with `signal` set to `buy` or `sell`. For `buy` include `amountUSDT`.
 
 Testing the webhook (simulate TradingView):
 
