@@ -2,14 +2,276 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
 )
 
+var apiKey string
+var apiSecret string
+
+func loadSSMParameter(ctx context.Context, client *ssm.Client, name string) (string, error) {
+	dec := true
+	out, err := client.GetParameter(ctx, &ssm.GetParameterInput{
+		Name:           &name,
+		WithDecryption: &dec,
+	})
+	if err != nil {
+		return "", err
+	}
+	if out.Parameter == nil || out.Parameter.Value == nil {
+		return "", nil
+	}
+	return *out.Parameter.Value, nil
+}
+
+// sign creates an HMAC SHA256 signature required by Binance API for signed endpoints.
+func sign(query, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(query))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func doSignedRequest(method, path string, params map[string]string) ([]byte, error) {
+	base := os.Getenv("BINANCE_API_BASE")
+	// Default to Binance US as requested; override with BINANCE_API_BASE if needed
+	if base == "" {
+		base = "https://api.binance.us"
+	}
+	// prepare query/body
+	vals := url.Values{}
+	for k, v := range params {
+		vals.Set(k, v)
+	}
+	ts := strconv.FormatInt(time.Now().UnixNano()/int64(time.Millisecond), 10)
+	vals.Set("timestamp", ts)
+	query := vals.Encode()
+	sig := sign(query, apiSecret)
+	query = query + "&signature=" + sig
+	fullUrl := strings.TrimRight(base, "/") + path
+
+	var req *http.Request
+	var err error
+	if method == "GET" {
+		req, err = http.NewRequest(method, fullUrl+"?"+query, nil)
+	} else {
+		// POST use form body
+		req, err = http.NewRequest(method, fullUrl, strings.NewReader(query))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-MBX-APIKEY", apiKey)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return body, fmt.Errorf("binance API error: %s (%d)", string(body), resp.StatusCode)
+	}
+	return body, nil
+}
+
+// placeMarketBuyWithQuote places a MARKET BUY for BTCUSDT using quoteOrderQty (USDT amount)
+func placeMarketBuyWithQuote(quote float64, dryRun bool) (map[string]interface{}, error) {
+	if dryRun {
+		return map[string]interface{}{"simulated": true, "side": "BUY", "quoteOrderQty": quote}, nil
+	}
+	q := strconv.FormatFloat(quote, 'f', -1, 64)
+	params := map[string]string{
+		"symbol":        "BTCUSDT",
+		"side":          "BUY",
+		"type":          "MARKET",
+		"quoteOrderQty": q,
+	}
+	data, err := doSignedRequest("POST", "/api/v3/order", params)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]interface{}
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// placeMarketSellAll sells the provided quantity of BTC (quantity string) as MARKET SELL
+func placeMarketSellAll(quantity float64, dryRun bool) (map[string]interface{}, error) {
+	if dryRun {
+		return map[string]interface{}{"simulated": true, "side": "SELL", "quantity": quantity}, nil
+	}
+	q := strconv.FormatFloat(quantity, 'f', -1, 64)
+	params := map[string]string{
+		"symbol":   "BTCUSDT",
+		"side":     "SELL",
+		"type":     "MARKET",
+		"quantity": q,
+	}
+	data, err := doSignedRequest("POST", "/api/v3/order", params)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]interface{}
+	_ = json.Unmarshal(data, &out)
+	return out, nil
+}
+
+// getAccountBalances calls Binance's GET /api/v3/account and returns a map of
+// asset -> free balance. It requires `apiKey` and `apiSecret` to be set.
+func getAccountBalances() (map[string]float64, error) {
+	if apiKey == "" || apiSecret == "" {
+		return nil, fmt.Errorf("binance credentials not available")
+	}
+	data, err := doSignedRequest("GET", "/api/v3/account", map[string]string{})
+	if err != nil {
+		return nil, err
+	}
+	var account struct {
+		Balances []struct {
+			Asset string `json:"asset"`
+			Free  string `json:"free"`
+		} `json:"balances"`
+	}
+	if err := json.Unmarshal(data, &account); err != nil {
+		return nil, err
+	}
+	out := make(map[string]float64)
+	for _, b := range account.Balances {
+		if b.Free == "0" || b.Free == "0.0" || b.Free == "" {
+			continue
+		}
+		f, err := strconv.ParseFloat(b.Free, 64)
+		if err != nil {
+			continue
+		}
+		out[b.Asset] = f
+	}
+	return out, nil
+}
+
+func init() {
+	// Default SSM parameter names (use these if env vars not set)
+	defaultKeyName := "/singnal-trader/binance/api-key"
+	defaultSecretName := "/singnal-trader/binance/api-secret"
+	keyName := defaultKeyName
+	secretName := defaultSecretName
+
+	ctx := context.Background()
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		log.Printf("warning: failed to load AWS config: %v — will try env vars fallback", err)
+	} else {
+		ssmClient := ssm.NewFromConfig(cfg)
+		k, err := loadSSMParameter(ctx, ssmClient, keyName)
+		if err != nil {
+			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", keyName, err)
+		} else {
+			apiKey = k
+		}
+		s, err := loadSSMParameter(ctx, ssmClient, secretName)
+		if err != nil {
+			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", secretName, err)
+		} else {
+			apiSecret = s
+		}
+		if apiKey != "" || apiSecret != "" {
+			log.Printf("SSM parameters loaded: key from %s, secret from %s", keyName, secretName)
+		}
+	}
+
+	// Fallback: if SSM didn't provide values (common in local runs), read env vars
+	if apiKey == "" {
+		apiKey = os.Getenv("BINANCE_API_KEY")
+		if apiKey != "" {
+			log.Printf("BINANCE_API_KEY loaded from env (local fallback)")
+		}
+	}
+	if apiSecret == "" {
+		apiSecret = os.Getenv("BINANCE_API_SECRET")
+		if apiSecret != "" {
+			log.Printf("BINANCE_API_SECRET loaded from env (local fallback)")
+		}
+	}
+}
+
 func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
-	resp, err := json.Marshal(map[string]string{"message": "Hello, AWS Lambda!"})
+	// For safety, do not print secrets. We acknowledge whether they are present.
+	body := map[string]interface{}{}
+
+	// parse incoming body for signal
+	var payload map[string]interface{}
+	if req.Body != "" {
+		_ = json.Unmarshal([]byte(req.Body), &payload)
+	}
+	signal := ""
+	if s, ok := payload["signal"].(string); ok {
+		signal = strings.ToLower(s)
+	}
+
+	if apiKey == "" || apiSecret == "" {
+		body["note"] = "binance credentials not set"
+	} else {
+		balances, err := getAccountBalances()
+		if err != nil {
+			log.Printf("warning: failed to fetch balances: %v", err)
+			body["balances_error"] = err.Error()
+			balances = map[string]float64{}
+		}
+		usdt := balances["USDT"]
+		btc := balances["BTC"]
+		body["USDT"] = usdt
+		body["BTC"] = btc
+
+		dryRun := os.Getenv("DRY_RUN") == "true"
+
+		switch signal {
+		case "buy":
+			if usdt <= 0 {
+				body["order_result"] = "skipped: no USDT available"
+			} else {
+				// use available USDT to buy BTC via quoteOrderQty
+				res, err := placeMarketBuyWithQuote(usdt, dryRun)
+				if err != nil {
+					body["order_error"] = err.Error()
+				} else {
+					body["order_result"] = res
+				}
+			}
+		case "sell":
+			if btc <= 0 {
+				body["order_result"] = "skipped: no BTC available"
+			} else {
+				res, err := placeMarketSellAll(btc, dryRun)
+				if err != nil {
+					body["order_error"] = err.Error()
+				} else {
+					body["order_result"] = res
+				}
+			}
+		default:
+			body["note"] = "no trade signal provided"
+		}
+	}
+
+	resp, err := json.Marshal(body)
 	if err != nil {
 		return events.APIGatewayProxyResponse{StatusCode: 500, Body: "Internal Server Error"}, nil
 	}
@@ -21,5 +283,22 @@ func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.API
 }
 
 func main() {
+
+	if os.Getenv("LOCAL_INVOKE") == "true" {
+		fmt.Println("LOCAL_INVOKE=true — invoking handler directly for local test")
+		// Build a minimal API Gateway request from env or defaults
+		body := os.Getenv("LOCAL_BODY")
+		if body == "" {
+			body = "{\"signal\": \"buy\"}" // example
+		}
+		req := events.APIGatewayProxyRequest{Body: body}
+		resp, err := handler(context.Background(), req)
+		if err != nil {
+			log.Printf("handler error: %v", err)
+		}
+		log.Printf("handler response: %d %s", resp.StatusCode, resp.Body)
+		return
+	}
+
 	lambda.Start(handler)
 }
