@@ -119,3 +119,9 @@ cdk deploy --require-approval never
 ```
 
 CDK will create a DynamoDB table, the Lambda function (using the `main` binary under the repo), and an API Gateway REST API with a POST `/webhook` resource. After deploy, CDK prints the webhook URL.
+
+
+npx cdk deploy \
+  --parameters BinKeyParamName=/singnal-trader/binance/api-key \
+  --parameters BinSecretParamName=/singnal-trader/binance/api-secret \
+  --verbose
