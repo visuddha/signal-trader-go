@@ -24,19 +24,24 @@ import (
 
 var apiKey string
 var apiSecret string
+var webhookToken string
 
 func loadSSMParameter(ctx context.Context, client *ssm.Client, name string) (string, error) {
+	log.Printf("Loading SSM parameter: %s", name)
 	dec := true
 	out, err := client.GetParameter(ctx, &ssm.GetParameterInput{
 		Name:           &name,
 		WithDecryption: &dec,
 	})
 	if err != nil {
+		log.Printf("Error loading SSM parameter %s: %v", name, err)
 		return "", err
 	}
 	if out.Parameter == nil || out.Parameter.Value == nil {
+		log.Printf("SSM parameter %s has no value", name)
 		return "", nil
 	}
+	log.Printf("Loaded SSM parameter %s successfully", name)
 	return *out.Parameter.Value, nil
 }
 
@@ -172,10 +177,15 @@ func getAccountBalances() (map[string]float64, error) {
 
 func init() {
 	// Default SSM parameter names (use these if env vars not set)
-	defaultKeyName := "/singnal-trader/binance/api-key"
-	defaultSecretName := "/singnal-trader/binance/api-secret"
-	keyName := defaultKeyName
-	secretName := defaultSecretName
+
+	keyName := os.Getenv("BINANCE_API_KEY_SSM")
+	secretName := os.Getenv("BINANCE_API_SECRET_SSM")
+	webhookTokenName := os.Getenv("WEBHOOK_TOKEN_SSM")
+
+	if keyName == "" || secretName == "" || webhookTokenName == "" {
+		log.Printf("warning: one or more SSM parameter names not set in env vars")
+		return
+	}
 
 	ctx := context.Background()
 	cfg, err := config.LoadDefaultConfig(ctx)
@@ -200,11 +210,33 @@ func init() {
 		if apiKey != "" || apiSecret != "" {
 			log.Printf("SSM parameters loaded: key from %s, secret from %s", keyName, secretName)
 		}
+
+		d, err := loadSSMParameter(ctx, ssmClient, webhookTokenName)
+		if err != nil {
+			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", webhookTokenName, err)
+		} else {
+			log.Printf("SSM parameter %s loaded successfully", webhookTokenName)
+			webhookToken = d
+		}
 	}
 
 }
 
 func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+
+	providedToken := req.QueryStringParameters["token"]
+	log.Printf("Received webhook request with token: %s", providedToken)
+	log.Printf("Expected webhook token: %s", webhookToken)
+
+	if providedToken == "" || providedToken != webhookToken {
+		log.Printf("Unauthorized access attempt with token: %s", providedToken)
+		return events.APIGatewayProxyResponse{
+			StatusCode: 401,
+			Body:       `{"error":"unauthorized"}`,
+			Headers:    map[string]string{"Content-Type": "application/json"},
+		}, nil
+	}
+
 	// For safety, do not print secrets. We acknowledge whether they are present.
 	body := map[string]interface{}{}
 

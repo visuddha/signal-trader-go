@@ -125,3 +125,10 @@ npx cdk deploy \
   --parameters BinKeyParamName=/singnal-trader/binance/api-key \
   --parameters BinSecretParamName=/singnal-trader/binance/api-secret \
   --verbose
+
+
+bash scripts/build_lambda.sh && npx cdk deploy \
+  --parameters BinKeyParamName=singnal-trader/binance/api-key \
+  --parameters BinSecretParamName=singnal-trader/binance/api-secret \
+  --parameters WebhookTokenParamName=singnal-trader/api/api-secret \
+  --verbose

@@ -9,20 +9,24 @@ export class TradeStack extends cdk.Stack {
     constructor(scope: Construct, id: string, props?: cdk.StackProps) {
         super(scope, id, props);
 
-        // CDK parameters for SSM parameter names (defaults point to the
-        // parameters you created: /singnal-trader/binance/... ). These allow
-        // you to override the names at deploy time while keeping least-privilege
-        // IAM grants in the template.
         const binKeyParam = new cdk.CfnParameter(this, 'BinKeyParamName', {
             type: 'String',
-            default: '/singnal-trader/binance/api-key',
             description: 'SSM parameter name for Binance API key',
         });
+
         const binSecretParam = new cdk.CfnParameter(this, 'BinSecretParamName', {
             type: 'String',
-            default: '/singnal-trader/binance/api-secret',
             description: 'SSM parameter name for Binance API secret',
         });
+
+        const webhookTokenParam = new cdk.CfnParameter(this, 'WebhookTokenParamName', {
+            type: 'String',
+            description: 'SSM parameter name for API secret',
+        });
+
+        if (!binKeyParam.valueAsString || !binSecretParam.valueAsString || !webhookTokenParam.valueAsString) {
+            throw new Error('SSM parameter names must be provided BinKeyParamName , BinSecretParamName, and WebhookTokenParamName');
+        }
 
 
         // Simple Lambda function and API Gateway. Build `lambda-asset/bootstrap`
@@ -36,27 +40,20 @@ export class TradeStack extends cdk.Stack {
             environment: {
                 BINANCE_API_KEY_SSM: binKeyParam.valueAsString,
                 BINANCE_API_SECRET_SSM: binSecretParam.valueAsString,
-            },
+                WEBHOOK_TOKEN_SSM: webhookTokenParam.valueAsString,
+            }
         });
 
-        fn.role?.attachInlinePolicy(new iam.Policy(this, 'LambdaSSMPolicy', {
-            statements: [
-                new iam.PolicyStatement({
-                    actions: ['ssm:GetParameter', 'ssm:GetParameters'],
-                    resources: [
-                        cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binKeyParam.valueAsString }),
-                        cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binSecretParam.valueAsString }),
-                    ],
-                }),
+        fn.addToRolePolicy(new iam.PolicyStatement({
+            effect: iam.Effect.ALLOW,
+            actions: ['ssm:GetParameter', 'ssm:GetParameters'],
+            resources: [
+                cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binKeyParam.valueAsString }),
+                cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binSecretParam.valueAsString }),
+                cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: webhookTokenParam.valueAsString })
             ],
         }));
 
-        // Grant Lambda permission to read the SSM parameters (least-privilege).
-        // const ssmActions = ['ssm:GetParameter', 'ssm:GetParameters'];
-        // const ssmResources: string[] = [];
-        // ssmResources.push(cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binKeyParam.valueAsString }));
-        // ssmResources.push(cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binSecretParam.valueAsString }));
-        // fn.addToRolePolicy(new iam.PolicyStatement({ actions: ssmActions, resources: ssmResources }));
 
         // API Gateway REST API with /webhook POST
         const api = new apigw.LambdaRestApi(this, 'WebhookApi', {
@@ -82,7 +79,7 @@ export class TradeStack extends cdk.Stack {
             effect: iam.Effect.ALLOW,
             principals: [new iam.AnyPrincipal()],
             actions: ["execute-api:Invoke"],
-            resources: ["*"], // you can also scope this tighter if you want
+            resources: ["*"]
         });
 
         ipPolicy.addCondition("IpAddress", {
