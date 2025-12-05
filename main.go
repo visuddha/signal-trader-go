@@ -41,7 +41,6 @@ func loadSSMParameter(ctx context.Context, client *ssm.Client, name string) (str
 		log.Printf("SSM parameter %s has no value", name)
 		return "", nil
 	}
-	log.Printf("Loaded SSM parameter %s successfully", name)
 	return *out.Parameter.Value, nil
 }
 
@@ -197,14 +196,12 @@ func init() {
 		if err != nil {
 			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", keyName, err)
 		} else {
-			log.Printf("SSM parameter %s loaded successfully", keyName)
 			apiKey = k
 		}
 		s, err := loadSSMParameter(ctx, ssmClient, secretName)
 		if err != nil {
 			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", secretName, err)
 		} else {
-			log.Printf("SSM parameter %s loaded successfully", secretName)
 			apiSecret = s
 		}
 		if apiKey != "" || apiSecret != "" {
@@ -215,7 +212,6 @@ func init() {
 		if err != nil {
 			log.Printf("warning: failed to load SSM parameter %s: %v — will try env vars fallback", webhookTokenName, err)
 		} else {
-			log.Printf("SSM parameter %s loaded successfully", webhookTokenName)
 			webhookToken = d
 		}
 	}
@@ -245,6 +241,9 @@ func handler(ctx context.Context, req events.APIGatewayProxyRequest) (events.API
 	if req.Body != "" {
 		_ = json.Unmarshal([]byte(req.Body), &payload)
 	}
+
+	fmt.Printf("Parsed payload: %v\n", payload)
+
 	signal := ""
 	if s, ok := payload["signal"].(string); ok {
 		signal = strings.ToLower(s)

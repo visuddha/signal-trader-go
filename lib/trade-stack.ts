@@ -38,9 +38,9 @@ export class TradeStack extends cdk.Stack {
             code: lambda.Code.fromAsset(assetPath),
             timeout: cdk.Duration.seconds(15),
             environment: {
-                BINANCE_API_KEY_SSM: binKeyParam.valueAsString,
-                BINANCE_API_SECRET_SSM: binSecretParam.valueAsString,
-                WEBHOOK_TOKEN_SSM: webhookTokenParam.valueAsString,
+                BINANCE_API_KEY_SSM: binKeyParam.valueAsString.trim(),
+                BINANCE_API_SECRET_SSM: binSecretParam.valueAsString.trim(),
+                WEBHOOK_TOKEN_SSM: webhookTokenParam.valueAsString.trim(),
             }
         });
 
@@ -48,9 +48,11 @@ export class TradeStack extends cdk.Stack {
             effect: iam.Effect.ALLOW,
             actions: ['ssm:GetParameter', 'ssm:GetParameters'],
             resources: [
-                cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binKeyParam.valueAsString }),
-                cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: binSecretParam.valueAsString }),
-                cdk.Fn.sub('arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParamName}', { ParamName: webhookTokenParam.valueAsString })
+                cdk.Stack.of(this).formatArn({
+                    service: 'ssm',
+                    resource: 'parameter',
+                    resourceName: '*',
+                }),
             ],
         }));
 
