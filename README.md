@@ -82,12 +82,22 @@ Invoke the Lambda with payloads like:
 
 Buy example:
 ```json
-{ "signal": "buy", "amountUSDT": 50 }
+{
+  "pair": "BINANCE:BTCUSDT",
+  "price": "104532.25",
+  "signal": "buy",
+  "time": "1733396460000"
+}
 ```
 
 Sell example:
 ```json
-{ "signal": "sell" }
+{
+  "pair": "BINANCE:BTCUSDT",
+  "price": "104532.25",
+  "signal": "sell",
+  "time": "1733396460000"
+}
 ```
 
 Safety notes
@@ -121,14 +131,10 @@ cdk deploy --require-approval never
 CDK will create a DynamoDB table, the Lambda function (using the `main` binary under the repo), and an API Gateway REST API with a POST `/webhook` resource. After deploy, CDK prints the webhook URL.
 
 
-npx cdk deploy \
+```bash
+bash scripts/build_lambda.sh && npx cdk deploy \
   --parameters BinKeyParamName=/singnal-trader/binance/api-key \
   --parameters BinSecretParamName=/singnal-trader/binance/api-secret \
+  --parameters WebhookTokenParamName=/singnal-trader/api/api-secret \
   --verbose
-
-
-bash scripts/build_lambda.sh && npx cdk deploy \
-  --parameters BinKeyParamName=singnal-trader/binance/api-key \
-  --parameters BinSecretParamName=singnal-trader/binance/api-secret \
-  --parameters WebhookTokenParamName=singnal-trader/api/api-secret \
-  --verbose
+  ```
